@@ -26,6 +26,7 @@ them from the brief, under its usual rules.
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -260,16 +261,127 @@ def _marker(line: str) -> str | None:
     return f"[{name} - {modifier[:24].strip()}]" if modifier else f"[{name}]"
 
 
+# Markdown's backslash escapes, which a chat assistant's copy can leave in:
+# \[Verse 1\], \*. Any ASCII punctuation may be escaped.
+_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+# A dressed marker with the first sung words after it on the same line:
+# "[Verse 1] Before you, I was walking alone".
+_INLINE_MARKER = re.compile(
+    r"^\s*(\[[^\]\n]{1,40}\]|\([^)\n]{1,40}\)|\*\*[^*\n]{1,40}\*\*)\s*(\S.*)$"
+)
+# "I", "I'm", "I'll": capitalised, but as often inside a sung line as at its start.
+_I_WORD = re.compile(r"^I(?:['’](?:m|d|ll|ve|s))?$")  # noqa: RUF001 - the curly apostrophe
+_SENTENCE_END = (".", "!", "?")
+# A stanza's only line, this many words or more, may be its lines run together.
+_RUN_ON_WORDS = 8
+# Fewer words than this is not a sung line by itself ("Rise!"), but part of the next.
+_SHORT_LINE = 3
+# Longer than this, a run-together line is split once more, before an "I".
+_LONG_LINE = 8
+
+
+def _brief_lines(brief: str) -> list[str]:
+    """The brief's lines, unescaped, without code fences, and with a marker
+    that shares its line with sung words put on a line of its own."""
+    out: list[str] = []
+    for line in _ESCAPE.sub(r"\1", brief).replace("\r\n", "\n").split("\n"):
+        if _FENCE.match(line.strip()):
+            continue
+        inline = _INLINE_MARKER.match(line)
+        rest = inline.group(2).strip() if inline else ""
+        wrapped = rest[:1] in "([" and rest[-1:] in ")]"
+        if inline and not wrapped and _marker(inline.group(1)):
+            out.extend([inline.group(1), rest])
+        else:
+            out.append(line)
+    return out
+
+
+def _starts_line(previous: str, word: str) -> bool:
+    """Whether `word` starts a new sung line in lyrics whose line breaks were lost:
+    a capital after a sentence's end, or after a lower-case word, except "I"."""
+    if not word[:1].isupper():
+        return False
+    if previous.endswith(_SENTENCE_END):
+        return True
+    return previous[-1:].isalpha() and not _I_WORD.match(word.rstrip(",.!?;:"))
+
+
+def _split_before_i(words: list[str]) -> list[list[str]]:
+    """A run-together line still too long, split before an "I" near its middle."""
+    if len(words) <= _LONG_LINE:
+        return [words]
+    cuts = [
+        index
+        for index in range(_SHORT_LINE, len(words) - _SHORT_LINE + 1)
+        if _I_WORD.match(words[index].rstrip(",.!?;:")) and words[index - 1][-1:].isalpha()
+    ]
+    if not cuts:
+        return [words]
+    cut = min(cuts, key=lambda index: abs(index - len(words) / 2))
+    return _split_before_i(words[:cut]) + _split_before_i(words[cut:])
+
+
+def _run_on(line: str) -> tuple[list[str] | None, bool]:
+    """A stanza that came as one line, as its sung lines, and whether it reads as lyrics.
+
+    The lines are None when it does not look run together. It reads as lyrics,
+    not prose, when most of the places it would be split leave a line of three
+    words or more: a sentence with a few names in it is cut into scraps.
+    """
+    words = line.split()
+    capitals = sum(
+        1
+        for previous, word in pairwise(words)
+        if word[:1].isupper()
+        and not previous.endswith(_SENTENCE_END)
+        and not _I_WORD.match(word.rstrip(",.!?;:"))
+    )
+    if len(words) < _RUN_ON_WORDS or capitals * 2 > len(words):
+        return None, False  # short, or Title Case, which has no line starts to find
+    pieces: list[list[str]] = [[words[0]]]
+    for previous, word in pairwise(words):
+        if _starts_line(previous, word):
+            pieces.append([word])
+        else:
+            pieces[-1].append(word)
+    sung_like = (
+        len(pieces) >= 3 and sum(len(p) >= _SHORT_LINE for p in pieces) * 3 >= len(pieces) * 2
+    )
+    merged: list[list[str]] = []
+    carry: list[str] = []
+    for piece in pieces:
+        carry += piece
+        if len(carry) >= _SHORT_LINE:
+            merged.append(carry)
+            carry = []
+    if carry:
+        if merged:
+            merged[-1] += carry
+        else:
+            merged.append(carry)
+    lines = [" ".join(part) for piece in merged for part in _split_before_i(piece)]
+    return (lines if len(lines) > 1 else None), sung_like
+
+
+def _closes_stanza(lines: list[str], index: int) -> bool:
+    """Whether the line at `index` ends a stanza: a blank, a marker or the end."""
+    return index >= len(lines) or not _plain(lines[index]) or bool(_marker(lines[index]))
+
+
 def find_lyrics(brief: str) -> str | None:
     """The lyrics in a brief, in the music model's tagged form; None if it has none.
 
     Lyrics start at the first section marker, or under a "Lyrics" heading, and
     end where the brief goes on to something else: a "Style:"-like label, or a
     paragraph of prose once a blank line has closed the last section.
+
+    A chat assistant's copy can come with its markdown escaped (``\\[Verse 1\\]``),
+    a marker on the same line as the words, and each stanza run into one line.
+    The escapes are undone, the marker is put on its own line, and a stanza
+    that is a single long line is cut where its lines begin.
     """
-    lines = [
-        line for line in brief.replace("\r\n", "\n").split("\n") if not _FENCE.match(line.strip())
-    ]
+    lines = _brief_lines(brief)
     start = None
     for number, line in enumerate(lines):
         plain = _plain(line)
@@ -284,7 +396,8 @@ def find_lyrics(brief: str) -> str | None:
 
     out: list[str] = []
     after_blank = False
-    for line in lines[start:]:
+    body = lines[start:]
+    for index, line in enumerate(body):
         plain = _plain(line)
         if not plain:
             after_blank = True
@@ -297,13 +410,17 @@ def find_lyrics(brief: str) -> str | None:
             continue
         if _LYRICS_HEADING.match(plain):
             continue
-        if _LABEL.match(plain) or (
-            after_blank and (len(plain.split()) > _PROSE_WORDS or _CHATTER.match(plain))
-        ):
+        if _LABEL.match(plain) or (after_blank and _CHATTER.match(plain)):
+            break
+        alone = (not out or out[-1] == "" or out[-1].startswith("[")) and _closes_stanza(
+            body, index + 1
+        )
+        run_on, sung_like = _run_on(plain) if alone else (None, False)
+        if after_blank and len(plain.split()) > _PROSE_WORDS and not sung_like:
             break
         if _is_direction(line.strip()) or _is_direction(plain):
             continue
-        out.append(plain)
+        out.extend(run_on or [plain])
         after_blank = False
 
     lyrics = _fill_repeats(_tag_stanzas("\n".join(out)))
@@ -367,11 +484,15 @@ def _kind(tag: str) -> str | None:
 def _without(brief: str, lyrics: str) -> str:
     """The brief with its sung lines taken out, so the model reads only what is about the song."""
     sung = {line.strip().lower() for line in lyrics.splitlines() if line.strip()}
-    kept = [
-        line
-        for line in brief.splitlines()
-        if _plain(line).lower() not in sung and not _marker(line)
-    ]
+    kept = []
+    for line in _brief_lines(brief):
+        plain = _plain(line)
+        if _marker(line) or plain.lower() in sung:
+            continue
+        run_on, _ = _run_on(plain)
+        if run_on and all(part.lower() in sung for part in run_on):
+            continue
+        kept.append(line)
     return "\n".join(kept)
 
 

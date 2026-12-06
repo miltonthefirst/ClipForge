@@ -145,6 +145,67 @@ def test_lyrics_under_a_heading_with_no_markers_get_them() -> None:
     assert lyrics.count("[Chorus]") == 2 and "[Verse 2]\nthird line" in lyrics
 
 
+# A chat answer as one copy left it: its markdown escaped, each marker on the
+# line of its first words, and each stanza's lines run together.
+COPIED_ANSWER = r"""Title: The Love of My Life
+
+Style: Romantic Afro-soul, warm piano, soft percussion.
+
+Lyrics:
+
+\[Intro\] Oh, my love If I had a thousand lifetimes I'd find you every time
+
+\[Verse 1\] Before you, I was walking alone Building dreams without a home Then you came and changed my skies Put forever in my eyes
+
+No shortcuts, no easy road I carry dreams, I carry the load Every failure, every scar Reminds me who I really are
+
+\[Chorus\] I am unbreakable! I am unstoppable! No matter how hard the world may fall I will rise above it all!
+
+\[Drop\] Rise! Rise! Never back down! Fight! Fight! Take the crown!
+
+\[Outro\] In every lifetime Through every season You're still my reason
+
+If you want, I can also write a version for Suno with Afrobeats and Amapiano influences and a longer bridge.
+"""
+
+
+def test_a_copied_answer_with_escapes_and_run_together_lines_is_found() -> None:
+    assert find_lyrics(COPIED_ANSWER) == (
+        "[Intro]\nOh, my love\nIf I had a thousand lifetimes\nI'd find you every time\n\n"
+        "[Verse 1]\nBefore you, I was walking alone\nBuilding dreams without a home\n"
+        "Then you came and changed my skies\nPut forever in my eyes\n\n"
+        "No shortcuts, no easy road\nI carry dreams, I carry the load\n"
+        "Every failure, every scar\nReminds me who I really are\n\n"
+        "[Chorus]\nI am unbreakable!\nI am unstoppable!\n"
+        "No matter how hard the world may fall\nI will rise above it all!\n\n"
+        # Shouts too short to be lines are kept with the line they lead into.
+        "[Drop]\nRise! Rise! Never back down!\nFight! Fight! Take the crown!\n\n"
+        "[Outro]\nIn every lifetime\nThrough every season\nYou're still my reason"
+    )
+
+
+def test_lyrics_with_their_line_breaks_are_not_cut_at_names() -> None:
+    text = (
+        "[Verse 1]\nWe danced all night in the streets of Lagos until the dawn came\n"
+        "Holding on to Mama and the songs she sang\n\n"
+        "[Chorus]\nOh Lagos, Lagos\nYou keep me alive"
+    )
+    lyrics = find_lyrics(text)
+    assert lyrics is not None
+    assert "We danced all night in the streets of Lagos until the dawn came" in lyrics
+    assert "Holding on to Mama and the songs she sang" in lyrics
+
+
+def test_a_copied_brief_is_sung_as_written_and_its_words_are_not_read_twice() -> None:
+    client = Client(spec())
+    checkpoint = run(options(brief=COPIED_ANSWER), client)
+    assert [name for name, _ in client.asked] == ["BriefSpec"]  # nothing written
+    assert checkpoint["lyricsGiven"] and checkpoint["lyrics"] == find_lyrics(COPIED_ANSWER)
+    read = client.asked[0][1].split("It comes with lyrics")[0]
+    assert "Romantic Afro-soul" in read
+    assert "walking alone" not in read and "unbreakable" not in read
+
+
 def test_a_brief_without_lyrics_has_none() -> None:
     assert (
         find_lyrics("An upbeat afrobeats song about Lagos traffic, male voice, 3 minutes") is None
