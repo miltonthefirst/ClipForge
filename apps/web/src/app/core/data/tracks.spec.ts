@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  MUSIC_VIDEO_CLIPS_QUERY,
+  MUSIC_VIDEO_JOBS_QUERY,
   SONG_STYLES,
   TRACKS_QUERY,
   newGenerateMusicJob,
@@ -46,6 +48,28 @@ describe('tracks', () => {
     ]);
     expect(job.musicVideoOptions).toEqual({ trackId: 'trk_1' });
     expect(job.attempts).toBe(0);
+  });
+
+  it('finds every music video, remakes included, by its candidate prefix', () => {
+    const [low, high] = MUSIC_VIDEO_CLIPS_QUERY.where!;
+    const inRange = (id: string) => id >= String(low![2]) && id < String(high![2]);
+    expect(inRange('track-trk_1')).toBe(true);
+    expect(inRange('track-')).toBe(true);
+    expect(inRange('compose-j1')).toBe(false);
+    expect(inRange('trackless')).toBe(false);
+    expect(inRange('cand_1')).toBe(false);
+    expect(MUSIC_VIDEO_CLIPS_QUERY.limit).toBeGreaterThan(0);
+    expect(MUSIC_VIDEO_JOBS_QUERY.where).toContainEqual(['type', '==', 'MUSIC_VIDEO']);
+  });
+
+  it('asks for only the shapes chosen', () => {
+    const job = newMusicVideoJob(
+      'j3',
+      'alice',
+      { trackId: 'trk_1', full: false, short: true },
+      '2026-12-06T00:00:00.000Z',
+    );
+    expect(job.musicVideoOptions).toEqual({ trackId: 'trk_1', full: false, short: true });
   });
 
   it('builds the song job the worker runs: write, then sing, both on the GPU', () => {

@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import type {
+  Clip,
   GenerateMusicOptions,
   Job,
   MusicVideoOptions,
@@ -38,6 +39,42 @@ export const RECENT_TRENDS_QUERY: QuerySpec = {
   orderBy: [['createdAt', 'desc']],
   limit: 30,
 };
+
+/**
+ * Every music video, whichever version. A MUSIC_VIDEO clip's candidateId is
+ * `track-{trackId}` and every remake inherits it, so one range on that field
+ * finds them all — a single-field index, no composite. Bounded: a couple of
+ * videos per kept track, with room for their remakes.
+ */
+export const MUSIC_VIDEO_CLIPS_QUERY: QuerySpec = {
+  collection: 'clips',
+  where: [
+    ['candidateId', '>=', 'track-'],
+    // '.' sorts straight after '-', so this is "starts with track-".
+    ['candidateId', '<', 'track.'],
+  ],
+  limit: 300,
+};
+
+/**
+ * The music video jobs that still say something: drawing now, waiting, or
+ * failed. Two equality filters, which Firestore serves without a composite
+ * index; COMPLETED ones are left out because their clips say the rest.
+ */
+export const MUSIC_VIDEO_JOBS_QUERY: QuerySpec = {
+  collection: 'jobs',
+  where: [
+    ['type', '==', 'MUSIC_VIDEO'],
+    ['status', 'in', ['QUEUED', 'RUNNING', 'FAILED']],
+  ],
+  limit: 100,
+};
+
+/** Which videos one Make video press asks for. At least one of the two. */
+export interface VideoShapes {
+  readonly full: boolean;
+  readonly short: boolean;
+}
 
 /** A sound to start from. Words only: never an artist (docs/MUSIC-PLAN.md). */
 export interface SongStyle {
@@ -160,6 +197,16 @@ export class TracksRepository {
     return this.db.live<Track>(TRACKS_QUERY);
   }
 
+  /** Every music video clip, for following a track to its publication. */
+  videoClips(): Live<Clip[]> {
+    return this.db.live<Clip>(MUSIC_VIDEO_CLIPS_QUERY);
+  }
+
+  /** Music video jobs still drawing, or that failed. */
+  videoJobs(): Live<Job[]> {
+    return this.db.live<Job>(MUSIC_VIDEO_JOBS_QUERY);
+  }
+
   recentTrends(): Live<Trend[]> {
     return this.db.live<Trend>(RECENT_TRENDS_QUERY);
   }
@@ -180,8 +227,10 @@ export class TracksRepository {
     return id;
   }
 
-  /** Ask the PC to draw a kept track's videos: a full one and a Short. */
-  async makeVideos(trackId: string, uid: string): Promise<string> {
+  /** Ask the PC to draw a kept track's videos: the full one, a Short, or both. */
+  async makeVideos(trackId: string, uid: string, shapes: VideoShapes): Promise<string> {
+    if (!shapes.full && !shapes.short)
+      throw new Error('Choose the full video, the Short, or both.');
     const id = this.db.newId('jobs');
     await this.db.create(
       'jobs',
@@ -189,7 +238,7 @@ export class TracksRepository {
         ...newMusicVideoJob(
           id,
           uid,
-          { trackId, full: true, short: true },
+          { trackId, full: shapes.full, short: shapes.short },
           new Date().toISOString(),
         ),
       },

@@ -99,6 +99,9 @@ export function jobTitle(job: Job): string {
     return options ? `Drawn video: ${options.topic}` : 'Drawn video';
   }
   if (job.type === 'MUSIC_VIDEO') {
+    const options = job.musicVideoOptions;
+    if (options?.full === false) return 'Music video: Short only';
+    if (options?.short === false) return 'Music video: full video only';
     return 'Music video';
   }
   if (job.type === 'GENERATE_MUSIC') {

@@ -7,6 +7,9 @@
 @if (counts().total > 0) {
   <p class="mt-3 text-xs text-ink-subtle">
     {{ counts().total }} tracks · {{ counts().kept }} kept · {{ counts().waiting }} not decided
+    @if (counts().keptWithoutVideo; as without) {
+      · {{ without }} kept without a video
+    }
     @if (routeOffered()) {
       · {{ atHome() ? 'on the home wifi' : 'away from the home wifi' }}
     }
@@ -48,6 +51,25 @@
     }
   </div>
 
+  <div class="mt-3 flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Videos">
+    <span class="text-xs text-ink-subtle">Videos:</span>
+    @for (entry of filters; track entry.filter) {
+      <button
+        type="button"
+        class="rounded-full border px-3 py-1 text-xs"
+        [class]="
+          filter() === entry.filter
+            ? 'border-forge-600 bg-forge-600 text-white'
+            : 'border-line-strong text-ink-muted hover:bg-line'
+        "
+        [attr.aria-pressed]="filter() === entry.filter"
+        (click)="pickFilter(entry.filter)"
+      >
+        {{ entry.label }}
+      </button>
+    }
+  </div>
+
   @if (tab() === 'DISCARDED' && shown().length > 0) {
     <div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
       @if (!confirmingAll()) {
@@ -84,19 +106,33 @@
 
   @if (shown().length === 0) {
     <p class="mt-4 rounded-lg border border-line bg-panel px-4 py-3 text-sm text-ink-muted">
-      {{
-        tab() === 'NEW'
-          ? 'Nothing waiting to be listened to.'
-          : tab() === 'KEPT'
-            ? 'Nothing kept yet.'
-            : 'Nothing discarded.'
-      }}
+      @if (filter() === 'WITHOUT') {
+        Every track here has a video.
+      } @else if (filter() === 'WITH') {
+        No track here has a video yet.
+      } @else {
+        {{
+          tab() === 'NEW'
+            ? 'Nothing waiting to be listened to.'
+            : tab() === 'KEPT'
+              ? 'Nothing kept yet.'
+              : tab() === 'DISCARDED'
+                ? 'Nothing discarded.'
+                : 'No tracks.'
+        }}
+      }
     </p>
   }
 
   <ul class="mt-4 space-y-3">
     @for (track of shown(); track track.id) {
-      <li class="rounded-xl border border-line bg-panel p-4">
+      <li
+        class="scroll-mt-4 rounded-xl border bg-panel p-4"
+        [id]="'track-' + track.id"
+        [class]="
+          focused() === track.id ? 'border-forge-600 ring-2 ring-forge-600/30' : 'border-line'
+        "
+      >
         @if (track.artwork?.previewBase64; as preview) {
           <!-- The background its videos are drawn on, painted on the PC. -->
           <img
@@ -108,17 +144,37 @@
         }
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <h2 class="font-medium text-ink">{{ track.title }}</h2>
-          <span
-            class="rounded-full border px-2 py-0.5 text-xs"
-            [class]="
-              track.status === 'KEPT'
-                ? 'border-forge-600/40 text-forge-600'
-                : track.status === 'DISCARDED'
-                  ? 'border-line text-ink-subtle line-through'
-                  : 'border-line text-ink-muted'
-            "
-            >{{ statusLabel(track.status) }}</span
-          >
+          <span class="flex flex-wrap gap-1.5">
+            @if (videosKnown() && (track.status === 'KEPT' || videosOf(track).videos.length > 0)) {
+              @let summary = summaryOf(track);
+              <span
+                class="rounded-full border px-2 py-0.5 text-xs"
+                [class]="
+                  summary.tone === 'done'
+                    ? 'border-forge-600 bg-forge-600 text-white'
+                    : summary.tone === 'ready'
+                      ? 'border-forge-600/40 text-forge-600'
+                      : summary.tone === 'busy' || summary.tone === 'review'
+                        ? 'border-line-strong text-ink'
+                        : summary.tone === 'bad'
+                          ? 'border-danger-line text-danger-ink'
+                          : 'border-dashed border-line-strong text-ink-muted'
+                "
+                >{{ summary.label }}</span
+              >
+            }
+            <span
+              class="rounded-full border px-2 py-0.5 text-xs"
+              [class]="
+                track.status === 'KEPT'
+                  ? 'border-forge-600/40 text-forge-600'
+                  : track.status === 'DISCARDED'
+                    ? 'border-line text-ink-subtle line-through'
+                    : 'border-line text-ink-muted'
+              "
+              >{{ statusLabel(track.status) }}</span
+            >
+          </span>
         </div>
         @if (track.inspiration) {
           <p class="mt-1 text-sm text-ink">{{ track.inspiration }}</p>
@@ -149,14 +205,124 @@
           <p class="mt-1 text-xs text-ink-subtle">Playing from {{ playing()!.from }}.</p>
         }
 
-        @if (videoJobs()[track.id]; as jobId) {
-          <p class="mt-2 text-xs text-ink-muted">
-            The PC is drawing a full video and a Short. They arrive in Review when done (<a
-              class="underline"
-              [routerLink]="['/jobs', jobId]"
-              >follow the job</a
-            >).
-          </p>
+        @let made = videosOf(track);
+        @if (made.videos.length > 0 || made.making || made.failed) {
+          <div class="mt-3 rounded-lg border border-line px-3 py-2">
+            <p class="text-xs font-medium uppercase tracking-wide text-ink-subtle">Videos</p>
+            <ul class="mt-1 divide-y divide-line">
+              @for (video of made.videos; track video.clip.id) {
+                <li class="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-sm">
+                  <span class="text-ink">{{
+                    video.shape === 'SHORT' ? 'Short' : 'Full video'
+                  }}</span>
+                  <span
+                    class="rounded-full border px-2 py-0.5 text-xs"
+                    [class]="
+                      video.stage === 'PUBLISHED'
+                        ? 'border-forge-600 bg-forge-600 text-white'
+                        : video.stage === 'REJECTED' || video.stage === 'FAILED'
+                          ? 'border-danger-line text-danger-ink'
+                          : video.stage === 'READY'
+                            ? 'border-forge-600/40 text-forge-600'
+                            : 'border-line-strong text-ink-muted'
+                    "
+                    >{{ video.label }}</span
+                  >
+                  @if (video.at && video.stage !== 'REVIEW') {
+                    <span class="text-xs text-ink-subtle">{{
+                      video.at | date: 'd MMM, HH:mm'
+                    }}</span>
+                  }
+                  <span class="ml-auto flex gap-3 text-xs">
+                    @if (video.url) {
+                      <a
+                        class="text-forge-600 underline"
+                        [href]="video.url"
+                        target="_blank"
+                        rel="noopener"
+                        >Watch</a
+                      >
+                    }
+                    <a class="text-forge-600 underline" [routerLink]="linkOf(video)">{{
+                      video.stage === 'REVIEW'
+                        ? 'Review it'
+                        : video.stage === 'READY'
+                          ? 'Publish it'
+                          : 'Open'
+                    }}</a>
+                  </span>
+                </li>
+              }
+              @if (made.making; as job) {
+                <li class="py-1.5 text-sm text-ink-muted">
+                  {{
+                    job.status === 'RUNNING' ? 'The PC is drawing' : 'Waiting for the PC to draw'
+                  }}
+                  {{
+                    job.musicVideoOptions?.full === false
+                      ? 'a Short'
+                      : job.musicVideoOptions?.short === false
+                        ? 'the full video'
+                        : 'the full video and a Short'
+                  }}. They arrive in Review when done (<a
+                    class="underline"
+                    [routerLink]="['/jobs', job.id]"
+                    >follow the job</a
+                  >).
+                </li>
+              }
+              @if (made.failed; as job) {
+                <li class="py-1.5 text-sm text-danger-ink">
+                  @let reason = job.error?.message;
+                  The last video attempt failed{{ reason ? ': ' + reason : '.' }} (<a
+                    class="underline"
+                    [routerLink]="['/jobs', job.id]"
+                    >see the job</a
+                  >)
+                </li>
+              }
+            </ul>
+          </div>
+        }
+
+        @if (choosing()?.id === track.id) {
+          <div class="mt-3 rounded-lg border border-forge-600/40 px-3 py-2 text-sm">
+            <p class="text-ink">Which videos?</p>
+            <label class="mt-2 flex items-center gap-2 text-ink">
+              <input
+                type="checkbox"
+                [checked]="choosing()!.full"
+                (change)="tick('full', $any($event.target).checked)"
+              />
+              Full video <span class="text-xs text-ink-subtle">16:9, the whole song</span>
+            </label>
+            <label class="mt-1 flex items-center gap-2 text-ink">
+              <input
+                type="checkbox"
+                [checked]="choosing()!.short"
+                (change)="tick('short', $any($event.target).checked)"
+              />
+              Short
+              <span class="text-xs text-ink-subtle">9:16, its strongest 55 seconds</span>
+            </label>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="rounded-lg bg-forge-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-forge-700 disabled:opacity-50"
+                [disabled]="making() === track.id || (!choosing()!.full && !choosing()!.short)"
+                (click)="makeVideos(track)"
+              >
+                {{ making() === track.id ? 'Starting…' : 'Make it' }}
+              </button>
+              <button
+                type="button"
+                class="rounded-lg border border-line-strong px-3 py-1.5 text-sm text-ink hover:bg-line"
+                (click)="choosing.set(null)"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         }
 
         @if (notes()[track.id]; as message) {
@@ -218,14 +384,15 @@
               No
             </button>
           }
-          @if (track.status === 'KEPT' && !videoJobs()[track.id]) {
+          @if (
+            track.status === 'KEPT' && videosKnown() && !made.making && choosing()?.id !== track.id
+          ) {
             <button
               type="button"
-              class="rounded-lg border border-forge-600/40 px-3 py-1.5 text-sm text-forge-600 hover:bg-line disabled:opacity-50"
-              [disabled]="making() === track.id"
-              (click)="makeVideos(track)"
+              class="rounded-lg border border-forge-600/40 px-3 py-1.5 text-sm text-forge-600 hover:bg-line"
+              (click)="chooseVideos(track)"
             >
-              {{ making() === track.id ? 'Starting…' : 'Make videos' }}
+              {{ hasVideo(made) ? 'Make another video' : 'Make video' }}
             </button>
           }
         </div>

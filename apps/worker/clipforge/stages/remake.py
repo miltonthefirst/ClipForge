@@ -1896,6 +1896,10 @@ class RemakeStage:
             source_id=original.source_id,
             job_id=context.job.id,
             derived_from_clip_id=original.id,
+            # A remade music video is still that song's video, and its music is
+            # still AI-generated: dropping this lost both the link back to the
+            # track and the synthetic-media declaration at publish.
+            track_id=original.track_id,
             # One lineage, however many corrections. `lineageId` is inherited
             # rather than recomputed, so the chain stays flat: a remake of a
             # remake of a remake all point at the clip RENDER made, and the

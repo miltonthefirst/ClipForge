@@ -158,6 +158,20 @@ carrying `trackId`, PENDING review; publishing declares `containsSyntheticMedia`
 for any clip with a `trackId`. The rules let a client start one only for a
 KEPT track. The Music page has a "Make videos" button on each kept track.
 
+**Built 2026-12-06, following a song to its publication.** Make video opens a
+chooser: the full video, the Short, or both (what the track lacks is ticked;
+the Short remembers the last choice). Each track shows its videos, newest
+version of each, from "in review" through approved and queued to published,
+with a Watch link and a link to the clip's Review or Publish page; a header
+chip says how far the furthest one got, and a filter narrows the list to
+tracks with no video yet (a rejected video does not count as one). Nothing is
+stored on the track for this: the page reads the music video clips by their
+`track-{id}` candidate prefix (which remakes inherit), MUSIC_VIDEO jobs still
+running or failed, publish jobs, and each approved clip's publications
+(`features/music/track-videos.ts`). A clip's Review and Publish pages link back
+to `/music?track=…`. Remakes now keep `trackId`, which they used to drop,
+losing the synthetic-media declaration with it.
+
 **Still to do, M4b: playlists per series.** The channel was authorised with
 `youtube.upload` and `youtube.readonly`; creating playlists and adding to them
 needs the `youtube` scope, so the channel has to be authorised once more on the

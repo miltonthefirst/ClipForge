@@ -31,6 +31,7 @@ import { PlaybackService, type PlaybackSource } from '../../core/playback';
 import { publishStateOf, type PublishState } from '../../core/publish-state';
 import { checkPublishable } from '../../core/publishable';
 import { SessionService } from '../../core/session';
+import { trackIdOf } from '../music/track-videos';
 import {
   CATEGORIES,
   DEFAULT_CATEGORY_ID,
@@ -102,6 +103,9 @@ export class PublicationPage implements OnDestroy {
    * from "gone" — see the delivering effect below.
    */
   protected readonly clip = signal<Clip | null | undefined>(undefined);
+
+  /** The song a music video was made from, to follow it back to Music. */
+  protected readonly songOf = trackIdOf;
   protected readonly preview = signal<ClipPreview | null>(null);
   // ── Listened-for lists ────────────────────────────────────────────────────
   //

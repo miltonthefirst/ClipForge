@@ -608,6 +608,20 @@ def test_provenance_carries_over_because_it_is_the_same_footage(tmp_path: Path) 
     assert remade.derived_from_clip_id == original.id
 
 
+def test_a_remade_music_video_is_still_its_song_s_video(tmp_path: Path) -> None:
+    """The track goes with it: the Music page follows a song to this clip, and
+    publishing declares synthetic media from it."""
+    media = make_video(tmp_path / "src" / "source.mp4", seconds=120)
+    original = clip(tmp_path, track_id="trk_1")
+    stage, clips, _ = build(
+        tmp_path, the_clip=original, the_source=source(media), the_candidate=candidate()
+    )
+
+    stage.run(context(job(RemakeOptions(framing=Framing(mode=FramingMode.FIT)))))
+
+    assert clips.saved[0].track_id == "trk_1"
+
+
 # ── The voice path ───────────────────────────────────────────────────────────
 
 

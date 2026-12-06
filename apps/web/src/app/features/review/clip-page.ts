@@ -60,6 +60,7 @@ import {
 } from '../../core/remake-split';
 import { CATEGORIES, PRIVACY_OPTIONS, categoryLabel } from '../../core/youtube';
 import { SessionService } from '../../core/session';
+import { trackIdOf } from '../music/track-videos';
 
 /**
  * The framing choices, in the order a reviewer should consider them.
@@ -241,6 +242,9 @@ export class ClipPage implements OnDestroy {
    * from one still on its way.
    */
   protected readonly clip = signal<Clip | null | undefined>(undefined);
+
+  /** The song a music video was made from, to follow it back to Music. */
+  protected readonly songOf = trackIdOf;
   protected readonly preview = signal<ClipPreview | null>(null);
   protected readonly candidate = signal<Candidate | null>(null);
   /**

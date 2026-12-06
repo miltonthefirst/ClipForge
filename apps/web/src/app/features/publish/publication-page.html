@@ -122,6 +122,17 @@
         <h1 class="text-lg font-semibold break-words text-ink">
           {{ clip.title ?? 'Untitled clip' }}
         </h1>
+        @if (songOf(clip); as trackId) {
+          <p class="mt-1 text-xs text-ink-muted">
+            A music video.
+            <a
+              class="text-forge-600 underline"
+              [routerLink]="['/music']"
+              [queryParams]="{ track: trackId }"
+              >See its song and its other videos</a
+            >
+          </p>
+        }
         @if (clip.description) {
           <p class="mt-1 text-sm text-ink-muted">{{ clip.description }}</p>
         }
