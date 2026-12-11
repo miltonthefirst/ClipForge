@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Final
 
-__version__: Final[str] = "0.2.3"
+__version__: Final[str] = "0.2.4"
 
 
 def version_tuple() -> tuple[int, int, int]:
