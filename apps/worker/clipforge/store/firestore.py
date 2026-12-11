@@ -22,7 +22,7 @@ has its own Firebase project — see docs/adr/0004-dedicated-firebase-project.md
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum
@@ -1238,6 +1238,31 @@ class ClipStore:
     def __init__(self, client: firestore.Client, settings: Settings) -> None:
         self._db = client
         self._settings = settings
+        # Clips a pass over many had to skip, so each is named once per process.
+        self._unreadable: set[str] = set()
+
+    def _readable(self, snapshots: Iterable[Any]) -> Iterator[Clip]:
+        """The clips among these documents, skipping any this worker cannot read.
+
+        A pass over many clips must not stop at one document in a shape the
+        contracts no longer describe: three stick-figure clips saved before
+        dialogue (``scenes[].line``, no ``cast``) stopped every tidy pass, at
+        least from 2026-12-09 until 2026-12-11. Skipping errs towards keeping:
+        a skipped clip is never collected, and it can only make an older
+        version of its lineage look newest, which keeps that one too.
+        """
+        for snapshot in snapshots:
+            try:
+                yield _read(Clip, snapshot.to_dict() or {})
+            except ValidationError as exc:
+                if snapshot.id not in self._unreadable:
+                    self._unreadable.add(snapshot.id)
+                    log.warning(
+                        "store.unreadable_clip",
+                        clip=snapshot.id,
+                        errors=sorted({".".join(map(str, e["loc"][:2])) for e in exc.errors()}),
+                        detail="skipped: saved in a shape the contracts no longer describe",
+                    )
 
     def get(self, clip_id: str) -> Clip | None:
         snapshot = self._db.collection(CLIPS).document(clip_id).get()
@@ -1264,8 +1289,8 @@ class ClipStore:
             firestore.FieldFilter("review", "==", ReviewState.REJECTED.value),
             firestore.FieldFilter("supersededAt", "!=", None),
         ):
-            for doc in self._db.collection(CLIPS).where(filter=field_filter).stream():
-                clip = _read(Clip, doc.to_dict() or {})
+            query = self._db.collection(CLIPS).where(filter=field_filter)
+            for clip in self._readable(query.stream()):
                 found[clip.id] = clip
         return list(found.values())
 
@@ -1284,16 +1309,15 @@ class ClipStore:
             query = self._db.collection(CLIPS).where(
                 filter=firestore.FieldFilter("lineageId", "==", lineage_id)
             )
-            for doc in query.stream():
-                clip = _read(Clip, doc.to_dict() or {})
+            for clip in self._readable(query.stream()):
                 found[clip.id] = clip
             # A clip written before lineages existed is its own root, and no
             # document carries its id in `lineageId`.
             if lineage_id not in found:
                 snapshot = self._db.collection(CLIPS).document(lineage_id).get()
                 if snapshot.exists:
-                    clip = _read(Clip, snapshot.to_dict() or {})
-                    found[clip.id] = clip
+                    for clip in self._readable([snapshot]):
+                        found[clip.id] = clip
         return list(found.values())
 
     def forget(self, clip_id: str) -> None:
