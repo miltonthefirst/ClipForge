@@ -53,6 +53,7 @@ from clipforge.store.channels import ChannelStore
 from clipforge.store.firestore import (
     CandidateStore,
     ClipStore,
+    JobStore,
     PreferenceStore,
     PublicationStore,
     SourceStore,
@@ -687,14 +688,22 @@ def build_compile_registry(
 
 
 def build_music_video_registry(
-    *, clips: ClipStore, tracks: TrackStore, workspace: Workspace, blobs: BlobStore
+    *,
+    clips: ClipStore,
+    tracks: TrackStore,
+    workspace: Workspace,
+    blobs: BlobStore,
+    jobs: JobStore | None = None,
 ) -> StageRegistry:
-    """The registry for MUSIC_VIDEO jobs: the background, then the videos."""
+    """The registry for MUSIC_VIDEO jobs: the background, then the videos.
+
+    ``jobs`` reads the job that made the track, for the scene it was written with.
+    """
     from clipforge.stages.artwork import ArtworkStage
     from clipforge.stages.music_video import VisualizeStage
 
     registry = StageRegistry()
-    registry.register(ArtworkStage(tracks=tracks, workspace=workspace))
+    registry.register(ArtworkStage(tracks=tracks, workspace=workspace, jobs=jobs))
     registry.register(VisualizeStage(clips=clips, tracks=tracks, workspace=workspace, blobs=blobs))
     return registry
 
@@ -929,6 +938,7 @@ def build_registry_factory(
         tracks=tracks or TrackStore(clips._db, settings),
         workspace=workspace,
         blobs=LocalBlobStore(settings.workspace_dir),
+        jobs=JobStore(clips._db, settings),
     )
 
     generate_music = build_generate_music_registry(

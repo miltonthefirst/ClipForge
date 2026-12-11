@@ -192,6 +192,22 @@ def test_the_series_is_asked_for_or_named_from_the_style() -> None:
     assert series_for(options(lyricsFrom="NOTES", notes="x")) == "Study songs"
 
 
+def test_a_series_is_the_styles_lead_genre_never_cut_inside_a_word() -> None:
+    brief = options(lyricsFrom="BRIEF", brief="x", style=None)
+    style = "Zimbabwean Afro-dancehall meets melodic hip-hop; deep log drum bass, punchy kick"
+    assert series_for(brief, style) == "Zimbabwean Afro-dancehall"
+    assert series_for(brief, "Romantic Afro-soul blended with contemporary R&B") == (
+        "Romantic Afro-soul"
+    )
+    long = series_for(brief, "a very long genre description that goes on without any stop")
+    assert long == "A very long genre description that goes"
+    style = "Uplifting soulful afro-pop and afro-fusion blend, warm acoustic guitar"
+    assert series_for(brief, style) == "Uplifting soulful afro-pop"
+    style = "Zimbabwean-inspired Afro-dancehall and melodic hip-hop fusion. Heavy bass"
+    assert series_for(brief, style) == "Zimbabwean-inspired Afro-dancehall"
+    assert series_for(brief, "drum and bass, rolling") == "Drum and bass"
+
+
 # ── The job ──────────────────────────────────────────────────────────────────
 
 

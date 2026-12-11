@@ -349,3 +349,312 @@ def test_a_scene_with_people_in_it_is_painted_without_them(tmp_path: Path) -> No
     )
     stage.run(context_for(job))
     assert "She" not in prompts[0] and "a quiet kitchen at midnight" in prompts[0]
+
+
+# ── A video's picture from the song's own brief (2026-12-10) ─────────────────
+
+
+class Jobs:
+    def __init__(self, *found: Any) -> None:
+        self.found = {j.id: j for j in found}
+
+    def get(self, job_id: str) -> Any:
+        return self.found.get(job_id)
+
+
+def test_a_video_paints_a_missing_picture_from_the_songs_own_brief(tmp_path: Path) -> None:
+    origin = new_generate_music_job(
+        uid="alice",
+        options=GenerateMusicOptions.model_validate(
+            {
+                "lyricsFrom": "BRIEF",
+                "brief": "Title: Still Loading\n\nVideo picture: A dusty road at sunset. "
+                "An old wooden desk holds a laptop and a cup of coffee. "
+                "No people, logos or writing.\n\nLyrics:\n[Verse 1]\nAnother year",
+            }
+        ),
+        job_id="song1",
+    )
+    # What the model made of it, which dropped the desk.
+    origin.stages[0].checkpoint = {"scene": "A dusty road at sunset.", "artStyle": "watercolour"}
+    prompts: list[str] = []
+
+    def painter(_url: str, prompt: str, *, width: int, height: int, **_: Any) -> bytes:
+        prompts.append(prompt)
+        return _png(width, height)
+
+    stage = ArtworkStage(
+        tracks=Tracks(track(job_id="song1")),  # type: ignore[arg-type]
+        workspace=Workspace(tmp_path),  # type: ignore[arg-type]
+        painter=painter,
+        jobs=Jobs(origin),
+        client_factory=lambda _c: pytest.fail("a scene was guessed"),  # type: ignore[arg-type,return-value]
+    )
+    job = new_music_video_job(uid="alice", options=MusicVideoOptions(track_id="trk_1"))
+    stage.run(context_for(job))
+
+    assert prompts[0].startswith(
+        "A dusty road at sunset. An old wooden desk holds a laptop and a cup of coffee. Watercolour,"
+    )
+    assert "people" not in prompts[0]
+
+
+def test_comfyui_is_started_when_it_is_not_running(tmp_path: Path) -> None:
+    from clipforge.media.comfy import ensure_running
+
+    (tmp_path / "main.py").write_text("")
+    answers = iter([False, False, True])
+    started: list[Any] = []
+
+    assert ensure_running(
+        "http://127.0.0.1:8188",
+        str(tmp_path),
+        log_path=tmp_path / "logs" / "comfyui.log",
+        up=lambda _u: next(answers),
+        start=lambda argv, **kw: started.append((argv, kw["cwd"])),
+        sleep=lambda _s: None,
+    )
+    assert started == [(["python", "main.py", "--port", "8188"], str(tmp_path))]
+    assert "started by ClipForge" in (tmp_path / "logs" / "comfyui.log").read_text()
+
+
+def test_comfyui_running_or_unknown_is_left_alone(tmp_path: Path) -> None:
+    from clipforge.media.comfy import ensure_running
+
+    def never(*_a: Any, **_k: Any) -> None:
+        pytest.fail("started")
+
+    log = tmp_path / "c.log"
+    assert not ensure_running("http://x:8188", "", log_path=log, up=lambda _u: True, start=never)
+    assert not ensure_running("", "", log_path=log, up=lambda _u: False, start=never)
+    with pytest.raises(PaintError, match="no install"):
+        ensure_running("http://x:8188", "", log_path=log, up=lambda _u: False, start=never)
+
+
+def test_what_a_picture_leaves_out_is_taken_out_and_the_rest_kept() -> None:
+    from clipforge.stages.artwork import brief_scene
+
+    assert brief_scene(
+        "A quiet countryside at sunset. An old wooden desk holds a laptop and a cup of "
+        "coffee, with no people, logos or writing."
+    ) == ("A quiet countryside at sunset. An old wooden desk holds a laptop and a cup of coffee.")
+    assert brief_scene("A tropical beach at golden sunset. No people, logos or writing.") == (
+        "A tropical beach at golden sunset."
+    )
+    assert brief_scene("A beach with no one around, palm trees swaying. No humans, no text.") == (
+        "A beach, palm trees swaying."
+    )
+
+
+def test_someone_or_something_written_in_a_picture_leaves_it_to_the_model() -> None:
+    from clipforge.stages.artwork import brief_scene
+
+    assert brief_scene("A young man sits at an old desk by an open window.") is None
+    assert brief_scene("A lone traveller with a backpack on a dusty road.") is None
+    assert brief_scene("A rainy street under a neon sign that reads WE GO AGAIN.") is None
+
+
+def test_a_brief_picture_with_someone_in_it_paints_the_songs_own_scene(tmp_path: Path) -> None:
+    origin = new_generate_music_job(
+        uid="alice",
+        options=GenerateMusicOptions.model_validate(
+            {
+                "lyricsFrom": "BRIEF",
+                "brief": "Video picture: A young man at a desk by an open window at sunset.",
+            }
+        ),
+        job_id="song1",
+    )
+    origin.stages[0].checkpoint = {
+        "scene": "An empty desk by an open window at sunset.",
+        "artStyle": "digital painting",
+    }
+    prompts: list[str] = []
+
+    def painter(_url: str, prompt: str, *, width: int, height: int, **_: Any) -> bytes:
+        prompts.append(prompt)
+        return _png(width, height)
+
+    stage = ArtworkStage(
+        tracks=Tracks(track(job_id="song1")),  # type: ignore[arg-type]
+        workspace=Workspace(tmp_path),  # type: ignore[arg-type]
+        painter=painter,
+        jobs=Jobs(origin),
+    )
+    job = new_music_video_job(uid="alice", options=MusicVideoOptions(track_id="trk_1"))
+    checkpoint = stage.run(context_for(job)).checkpoint
+
+    assert prompts[0].startswith("An empty desk by an open window at sunset. Digital painting,")
+    assert checkpoint is not None and checkpoint["sceneFrom"] == "song"
+
+
+def test_an_unreadable_origin_job_is_a_written_scene_not_a_failed_video(tmp_path: Path) -> None:
+    from clipforge.stages.artwork import SceneDraft
+
+    class Broken:
+        def get(self, _job_id: str) -> Any:
+            raise RuntimeError("Firestore is down")
+
+    class Client:
+        model = "qwen3.5:4b"
+
+        def is_available(self) -> bool:
+            return True
+
+        def generate_structured(self, **_: Any) -> SceneDraft:
+            return SceneDraft(scene="a candlelit window at night", art_style="watercolour painting")
+
+    stage = ArtworkStage(
+        tracks=Tracks(track(job_id="song1")),  # type: ignore[arg-type]
+        workspace=Workspace(tmp_path),  # type: ignore[arg-type]
+        painter=lambda *_a, width, height, **_k: _png(width, height),
+        jobs=Broken(),
+        client_factory=lambda _c: Client(),  # type: ignore[arg-type, return-value]
+    )
+    job = new_music_video_job(uid="alice", options=MusicVideoOptions(track_id="trk_1"))
+    checkpoint = stage.run(context_for(job)).checkpoint
+    assert checkpoint is not None and checkpoint["sceneFrom"] == "written"
+
+
+def test_comfyui_is_started_once_the_card_is_ours(tmp_path: Path) -> None:
+    order: list[str] = []
+    context = context_for(_song_job())
+
+    def starter(*_a: Any, **_k: Any) -> bool:
+        order.append(f"start after {context.broker.models}")
+        return True
+
+    stage = ArtworkStage(
+        tracks=Tracks(track(), track(id="trk_2")),  # type: ignore[arg-type]
+        workspace=Workspace(tmp_path),  # type: ignore[arg-type]
+        painter=lambda *_a, width, height, **_k: _png(width, height),
+        starter=starter,
+    )
+    stage.run(context)
+    assert order == ["start after ['comfyui:flux2-klein-4b']"]
+
+
+def test_a_stop_while_comfyui_starts_ends_the_wait(tmp_path: Path) -> None:
+    from clipforge.media.comfy import ensure_running
+
+    (tmp_path / "main.py").write_text("")
+    notes: list[str] = []
+    asked = iter([False, True])  # not before the start; then while waiting
+    with pytest.raises(PaintError, match="stopped while ComfyUI was starting"):
+        ensure_running(
+            "http://127.0.0.1:8188",
+            str(tmp_path),
+            log_path=tmp_path / "c.log",
+            up=lambda _u: False,
+            start=lambda *_a, **_k: None,
+            stopping=lambda: next(asked),
+            note=notes.append,
+            sleep=lambda _s: pytest.fail("waited"),
+        )
+    assert notes == ["Starting the image model"]
+
+
+def test_a_log_still_held_by_a_running_comfyui_does_not_fail_the_start(tmp_path: Path) -> None:
+    from clipforge.media import comfy
+
+    log = tmp_path / "comfyui.log"
+    log.write_bytes(b"x" * 64)
+    (tmp_path / "main.py").write_text("")
+    answers = iter([False, True])
+
+    def replace(*_a: Any) -> None:
+        raise PermissionError("in use by another process")
+
+    original = comfy.LOG_LIMIT_BYTES
+    try:
+        comfy.LOG_LIMIT_BYTES = 10
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "replace", replace)
+            assert comfy.ensure_running(
+                "http://127.0.0.1:8188",
+                str(tmp_path),
+                log_path=log,
+                up=lambda _u: next(answers),
+                start=lambda *_a, **_k: None,
+                sleep=lambda _s: None,
+            )
+    finally:
+        comfy.LOG_LIMIT_BYTES = original
+
+
+def test_a_stop_while_painting_leaves_the_picture_for_the_next_attempt(tmp_path: Path) -> None:
+    def painter(*_a: Any, **_k: Any) -> bytes:
+        raise PaintError("stopped while painting")
+
+    context = context_for(_song_job())
+    context.stopping = lambda: True  # type: ignore[method-assign]
+    stage = ArtworkStage(
+        tracks=Tracks(track(), track(id="trk_2")),  # type: ignore[arg-type]
+        workspace=Workspace(tmp_path),  # type: ignore[arg-type]
+        painter=painter,
+    )
+    assert stage.run(context).incomplete
+
+
+def test_a_card_that_stays_busy_is_a_song_without_a_picture_not_a_failure(
+    tmp_path: Path,
+) -> None:
+    from clipforge.models.broker import InsufficientVramError
+
+    class Busy:
+        @contextmanager
+        def acquire(self, model: str, mb: int) -> Any:
+            raise InsufficientVramError(
+                model=model, required_mb=mb, available_mb=900, holder=None, snapshot=None
+            )
+            yield  # pragma: no cover
+
+    context = context_for(_song_job())
+    context.broker = Busy()
+    context.settings = Settings(use_emulators=True, comfyui_url="", song_gpu_wait_s=0)
+    stage = ArtworkStage(
+        tracks=Tracks(track(), track(id="trk_2")),  # type: ignore[arg-type]
+        workspace=Workspace(tmp_path),  # type: ignore[arg-type]
+        painter=lambda *_a, **_k: pytest.fail("painted"),
+    )
+    checkpoint = stage.run(context).checkpoint
+    assert checkpoint is not None and checkpoint["artwork"] is None
+    assert "card stayed busy" in checkpoint["reason"]
+
+
+def test_anyone_a_brief_names_in_its_picture_leaves_it_to_the_model() -> None:
+    from clipforge.stages.artwork import brief_scene
+
+    reading = "An empty porch of a small farmhouse at sunset, a rocking chair."
+    for picture in (
+        "Mama sits on the porch of a small farmhouse at sunset.",
+        "You and me dancing barefoot on a beach at dusk.",
+        "A colourful mural of Bob Marley on a wall in Trench Town at sunset.",
+        "A quiet square at dawn with a bronze statue of Nelson Mandela.",
+        "A herdboy leads cattle along a dusty road at dusk.",
+        "A warm porch where the band sets up under string lights.",
+    ):
+        assert brief_scene(picture, reading) is None, picture
+    assert brief_scene("A quiet African countryside at sunset, a long dusty road.", reading) == (
+        "A quiet African countryside at sunset, a long dusty road."
+    )
+    assert brief_scene("A calm body of water under god rays and a band of light.") == (
+        "A calm body of water under god rays and a band of light."
+    )
+
+
+def test_a_list_of_what_to_leave_out_that_runs_on_leaves_it_to_the_model() -> None:
+    from clipforge.stages.artwork import brief_scene
+
+    assert brief_scene("A harbour at dawn. No people, cars or animals.") is None
+    assert brief_scene("A neon street at night with no people or traffic.") is None
+    assert brief_scene("A clean desk with no personal belongings on it.") is None
+    assert brief_scene("A clear sky with no clouds over a calm lake.") is None
+
+
+def test_the_model_reading_keeps_its_places_named_after_people() -> None:
+    from clipforge.stages.artwork import people_free
+
+    assert people_free("A rooftop at night with a glowing DJ booth and string lights.") == (
+        "A rooftop at night with a glowing DJ booth and string lights."
+    )

@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 from clipforge.stages.song import LyricsStage, SongError, takes_for
 from clipforge.synth.lyrics import SongDraft
-from clipforge.synth.song_brief import BriefSpec, find_lyrics, language_code, voice_caption
+from clipforge.synth.song_brief import (
+    BriefSpec,
+    find_lyrics,
+    language_code,
+    picture_in,
+    voice_caption,
+)
 from clipforge_contracts import GenerateMusicOptions
 
 from tests.unit.test_song import LYRICS, context_for, draft
@@ -289,3 +295,149 @@ def test_a_style_chosen_on_the_form_wins_over_the_brief() -> None:
 def test_an_empty_brief_is_refused() -> None:
     with pytest.raises(SongError, match="needs the brief"):
         run(options(brief="   "), Client(spec()))
+
+
+# ── The brief's own picture ──────────────────────────────────────────────────
+
+STILL_LOADING = """Title: Still Loading (We Go Again)
+
+Style: Soulful Afro-fusion, warm acoustic guitar.
+
+Video picture: A quiet African countryside at sunset. An old wooden desk beside an open window holds a laptop and a half-finished cup of coffee. No people, logos or writing.
+
+
+Lyrics:
+
+\\[Verse 1\\] Another year is closing"""
+
+
+def test_the_briefs_picture_is_taken_word_for_word() -> None:
+    assert picture_in(STILL_LOADING) == (
+        "A quiet African countryside at sunset. An old wooden desk beside an open window "
+        "holds a laptop and a half-finished cup of coffee. No people, logos or writing."
+    )
+
+
+def test_a_picture_over_several_lines_stops_at_the_next_part() -> None:
+    brief = (
+        "**Cover art:** A lighthouse on a cliff at dawn,\n"
+        "gulls over a grey sea.\n"
+        "**Tempo:** 90 BPM\n"
+        "[Verse 1]\nHold the light"
+    )
+    assert picture_in(brief) == "A lighthouse on a cliff at dawn, gulls over a grey sea."
+
+
+def test_a_brief_with_no_picture_has_none() -> None:
+    assert picture_in(CHAT_ANSWER.replace("**Visuals:**", "")) is None
+    assert picture_in("Style: video game music, chiptune") is None
+
+
+def test_lyrics_right_under_the_picture_are_not_part_of_it() -> None:
+    brief = (
+        "Video picture: A quiet countryside at sunset. An old desk holds a laptop.\n"
+        "\\[Verse 1\\] Another year is closing Another door I knock on\n"
+        "\\[Chorus\\] We go again"
+    )
+    assert picture_in(brief) == "A quiet countryside at sunset. An old desk holds a laptop."
+    for after in (
+        "Lyrics (Swahili & English):",
+        "Let me know if you want a darker version!",
+        "---",
+        "**Camera:** slow drone push-in",
+        "Theme: starting over",
+    ):
+        assert picture_in(f"Video picture: A lighthouse on a cliff at dawn.\n{after}") == (
+            "A lighthouse on a cliff at dawn."
+        )
+
+
+def test_the_picture_label_that_means_the_video_wins_wherever_it_is() -> None:
+    brief = (
+        "**Background:** Written after a long year of job hunting and starting over.\n"
+        "**Thumbnail:** Bold yellow text STILL LOADING over a dark loading bar\n"
+        "**Video picture:** A quiet countryside at sunset, a desk by an open window."
+    )
+    assert picture_in(brief) == "A quiet countryside at sunset, a desk by an open window."
+    assert picture_in("**Background:** Written after a long year of job hunting.") is None
+    assert picture_in("Thumbnail: Bold yellow text over a dark loading bar") is None
+
+
+def test_the_apps_own_prompt_is_not_taken_for_the_picture() -> None:
+    from pathlib import Path
+
+    source = Path(__file__).parents[4] / "apps/web/src/app/features/music/song-form.ts"
+    template = source.read_text(encoding="utf-8").split("ASSISTANT_PROMPT = `")[1].split("`")[0]
+    assert picture_in(template + "a song about starting over") is None
+    answer = "Title: Again\n\nVideo picture: A rooftop at dusk over a quiet city.\n"
+    assert picture_in(template + "starting over\n\n" + answer) == (
+        "A rooftop at dusk over a quiet city."
+    )
+
+
+def test_a_note_among_the_lyrics_does_not_beat_the_briefs_picture() -> None:
+    brief = (
+        "**Visuals:** A golden sunset over a township street.\n\n"
+        "[Verse 1]\n*Visual: steam rising from pots on a stove*\nMama's cooking, windows wide\n"
+        "Visual: rain on a window at night\nAnother year is closing"
+    )
+    assert picture_in(brief) == "A golden sunset over a township street."
+    alone = "[Verse 1]\nVisual: rain on a window at night\nAnother year is closing"
+    assert picture_in(alone) == "rain on a window at night"
+
+
+def test_a_picture_set_out_as_a_heading_list_or_parts_is_read_whole() -> None:
+    assert picture_in("## \U0001f3ac Video picture\n\nA harbour at dawn, fishing boats.\n") == (
+        "A harbour at dawn, fishing boats."
+    )
+    assert picture_in("7. Video picture: A harbour at dawn, fishing boats.") == (
+        "A harbour at dawn, fishing boats."
+    )
+    parts = (
+        "Video picture:\nForeground: a wooden table with a notebook.\n"
+        "Background: hills under the first stars.\nTempo: 98 BPM"
+    )
+    assert picture_in(parts) == (
+        "Foreground: a wooden table with a notebook. Background: hills under the first stars."
+    )
+
+
+def test_a_note_in_the_lyrics_loses_to_a_picture_after_them() -> None:
+    brief = (
+        "[Verse 1]\n\U0001f3ac Visual: close-up of a kettle on a stove\n"
+        "Mama's cooking, windows wide\n\n"
+        "**Visuals:** A golden sunset over a township street,\nwarm windows glowing.\n"
+    )
+    assert picture_in(brief) == "A golden sunset over a township street, warm windows glowing."
+
+
+def test_a_picture_in_parts_is_read_whole_or_left_to_the_model() -> None:
+    listed = (
+        "**Video picture:**\n"
+        "- **Setting:** a quiet countryside at sunset, a long dusty road\n"
+        "- **Lighting:** golden light through an open window\n"
+        "- **Mood:** nostalgic and hopeful\n"
+        "- **Objects:** an old wooden desk, a laptop, a calendar\n\n"
+        "Lyrics:\n[Verse 1]\nAnother year"
+    )
+    assert picture_in(listed) == (
+        "Setting: a quiet countryside at sunset, a long dusty road "
+        "Lighting: golden light through an open window Mood: nostalgic and hopeful "
+        "Objects: an old wooden desk, a laptop, a calendar"
+    )
+    spaced = "Video picture:\n\nSetting: a harbour at dawn.\n\nObjects: fishing boats, nets.\n"
+    assert picture_in(spaced) == "Setting: a harbour at dawn. Objects: fishing boats, nets."
+    unknown = (
+        "**Video picture:**\n- **Setting:** a harbour at dawn\n- **Camera:** slow drone push-in\n"
+    )
+    assert picture_in(unknown) is None
+
+
+def test_backing_vocals_and_a_back_story_are_not_the_picture() -> None:
+    for after in (
+        "Background vocals: soft female harmonies on every chorus",
+        "Background: A song about resilience after a long year.",
+        "Mood: nostalgic",
+    ):
+        brief = f"Video picture: A quiet countryside at sunset, an old desk.\n{after}"
+        assert picture_in(brief) == "A quiet countryside at sunset, an old desk.", after

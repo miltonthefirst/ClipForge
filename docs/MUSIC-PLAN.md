@@ -264,7 +264,8 @@ length as well because sometimes I might need long videos songs".
   `clipforge/media/comfy.py`. The model has no negative prompt and naming a
   thing to avoid can draw it, so the scene says only what is there. ComfyUI
   is asked to unload afterwards unless Sarungano has work queued. No ComfyUI:
-  no picture, and the video is drawn on the gradient as before.
+  no picture, and the video is drawn on the gradient as before (since
+  2026-12-10 ARTWORK first starts ComfyUI if it is down; see M6).
 - **Two lessons from the first real song.** Told "only places and things", the
   model still wrote "children running, adults watching"; so every sentence
   with a person in it is dropped before painting (`people_free`). And
@@ -339,6 +340,41 @@ Calls made without asking, open to change:
   been; a brief asking for Swahili without giving lyrics gets English words.
 - **BRIEF is the default source**, because the owner asked for the form that
   needs no choices.
+
+#### The brief's own picture (2026-12-10)
+
+The owner: the brief songs "didn't follow script for making the cover pic".
+Two causes. ComfyUI did not come back after the PC restarted on 2026-12-09
+(nothing starts it but Sarungano, when Sarungano needs it), so four songs and
+their videos were drawn on the gradient without a word on the job. And where
+a picture was painted, it was the model's re-telling of the brief's "Video
+picture": "an old wooden desk beside an open window, a laptop, a calendar"
+became a dusty road under the first stars.
+
+- **ARTWORK starts ComfyUI** when it is not answering, from `comfyui_dir`
+  (`CLIPFORGE_COMFYUI_DIR`), detached as Sarungano starts it, inside the card
+  lease, logging to `~/.clipforge/comfyui.log`.
+- **The brief's own words are painted** (`picture_in`, `brief_scene`) when
+  they are safe to paint as written: what they say to leave out ("no people,
+  logos or writing") is taken out, and anyone in them, a likeness or a name the
+  model left out, or anything written in them leaves the painting to the
+  model's people-free reading. LYRICS still stores only that reading. The
+  label that most surely means the video's background wins, and a note
+  among the lyrics loses to a picture outside them.
+- **A MUSIC_VIDEO job that paints a missing picture** reads the scene and the
+  brief from the job that made the track, instead of guessing a new one.
+- **A series is the style's lead genre**, at most 40 characters and never cut
+  inside a word: "Zimbabwean Afro-dancehall meets melodic hip-hop; deep log
+  drum" had made "... hip-hop; deep log dr" a video's title and tag.
+- The four songs were painted again and their videos made again.
+
+Calls made without asking, open to change:
+
+- **A picture that cannot be painted still gives a video on the gradient**,
+  as decided on 2026-11-18; a card busy for `song_gpu_wait_s` now does the
+  same instead of failing the job.
+- **A name that opens a sentence** ("Beyonce on a white horse") is not caught;
+  a name inside one, and "a mural/statue of ...", are.
 
 ### Phase M7: an original in the style of a song you like; tabs; delete (asked 2026-11-21)
 

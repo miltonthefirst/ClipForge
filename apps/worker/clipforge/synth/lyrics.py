@@ -713,5 +713,30 @@ def series_for(options: GenerateMusicOptions, style: str | None = None) -> str:
         return options.series.strip()[:60]
     if options.lyrics_from is LyricsSource.NOTES:
         return "Study songs"
-    first = (options.style or style or "").split(",")[0].strip() or "Music"
-    return first[:1].upper() + first[1:60]
+    return _series_name(options.style or style or "")
+
+
+# Where a style's lead genre ends: "Zimbabwean Afro-dancehall meets melodic
+# hip-hop; deep log drum" is the "Zimbabwean Afro-dancehall" series. The whole
+# first phrase, cut at 60 characters, named one "... hip-hop; deep log dr", and
+# that went into the video, its title and its tags (2026-12-10).
+_GENRE_END = re.compile(
+    r"\s*[,;|/]\s*|\.\s+|\s+[-\u2013\u2014]\s+|"
+    r"\s+(?:(?:blended|mixed|fused|infused)\s+with|meets|with|x)\s+",
+    re.IGNORECASE,
+)
+# "Uplifting soulful afro-pop and afro-fusion blend" is too long; cut before its "and".
+_JOINER = re.compile(r"\s+(?:and|or|&|\+)\s+", re.IGNORECASE)
+_DANGLING = re.compile(r"(?:\s+(?:and|or|of|for|the|an?|in|to|from|&|\+))+$", re.IGNORECASE)
+SERIES_LIMIT = 40  # a video's tags are cut there
+
+
+def _series_name(style: str) -> str:
+    """The lead genre of a sound, as a series name: short, and never cut inside a word."""
+    first = _GENRE_END.split(style.strip(), maxsplit=1)[0].strip(" .:-") or "Music"
+    if len(first) > SERIES_LIMIT:
+        head = first[: SERIES_LIMIT + 1]
+        joins = [m.start() for m in _JOINER.finditer(head) if m.start() >= 3]
+        cut = head[: joins[-1]] if joins else head.rsplit(" ", 1)[0][:SERIES_LIMIT]
+        first = _DANGLING.sub("", cut.rstrip(" .,:;-")) or cut
+    return first[:1].upper() + first[1:]

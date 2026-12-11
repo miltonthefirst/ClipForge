@@ -9,9 +9,14 @@ one written here from its title, sound and words. The local image model
 (clipforge/media/comfy.py) then paints it twice, wide for the full video and
 tall for the Short, and every track it belongs to gets the pair.
 
+A brief that says what its picture is (a "Video picture:" line) is painted
+from those words as they are, people taken out.
+
 Last in a GENERATE_MUSIC job, first in a MUSIC_VIDEO one (skipped when the
-track already has its picture). A missing image model never fails the job: the
-song is the point, and a video without a picture is drawn as before.
+track already has its picture), where the scene comes from the job that made
+the track. ComfyUI is started first if it is not running (``comfyui_dir``). A
+missing image model never fails the job: the song is the point, and a video
+without a picture is drawn as before.
 """
 
 from __future__ import annotations
@@ -23,12 +28,12 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from clipforge_contracts import JobType, Lane, StageName, Track, TrackArtwork
+from clipforge_contracts import Job, JobType, Lane, StageName, Track, TrackArtwork
 from pydantic import BaseModel, Field
 
-from clipforge.media.comfy import IMAGE_MODEL, PaintError, paint
+from clipforge.media.comfy import IMAGE_MODEL, PaintError, ensure_running, paint
 from clipforge.media.ngoma import comfyui_busy, free_comfyui
 from clipforge.media.workspace import Workspace
 from clipforge.models.ollama import OllamaClient, OllamaError
@@ -38,6 +43,7 @@ from clipforge.stages.base import StageContext, StageOutcome
 from clipforge.stages.song import SongError, card
 from clipforge.store.firestore import TrackStore
 from clipforge.synth.lyrics import ArtStyle
+from clipforge.synth.song_brief import picture_in
 
 log = get_logger(__name__)
 
@@ -50,6 +56,11 @@ WIDE = (1536, 864)
 TALL = (864, 1536)
 PREVIEW_WIDTH = 320
 ARTWORK_VRAM_MB = 4000
+COMFYUI_LOG = Path.home() / ".clipforge" / "comfyui.log"
+
+
+class JobReader(Protocol):
+    def get(self, job_id: str) -> Job | None: ...
 
 
 class SceneDraft(BaseModel):
@@ -76,6 +87,110 @@ _PEOPLE = re.compile(
     r"farmers?|players?|musicians?|audiences?|strangers?|lovers?)\b",
     re.IGNORECASE,
 )
+
+# A brief's own picture is painted as written (2026-12-10), and a person writes
+# someone into it in many more ways than the model does. Any of these leaves
+# the painting to the model's people-free reading, so the net is wide: a "DJ
+# booth" or a "king-size bed" costs only the brief's exact words.
+_SOMEONE = re.compile(
+    r"\b(i|me|my|mine|we|us|our|ours|you|your|yours|them|their|theirs|him|her|his|himself|"
+    r"herself|(?:some|every|any)body|(?:some|every|any)one|humans?|lad(?:y|ies)|gentlem[ae]n|"
+    r"guys?|youths?|teens?|teenagers?|mama|mamas|mom|moms|mommy|mum|mums|mummy|dad|dads|daddy|"
+    r"papa|baba|gogo|granny|grannies|nana|amai|mbuya|ambuya|sekuru|auntie|aunty|"
+    r"wife|wives|husbands?|brothers?|sisters?|sons?|daughters?|uncles?|aunts?|cousins?|"
+    r"boyfriends?|girlfriends?|brides?|grooms?|kings?|queens?|princes?|princess(?:es)?|"
+    r"\w+(?:man|men|woman|women|boys?|girls?|child|children|kids?|folks?)|"
+    r"travell?ers?|tourists?|pedestrians?|passers?-?by|bystanders?|hikers?|cyclists?|drivers?|"
+    r"riders?|sailors?|vendors?|shoppers?|soldiers?|graduates?|rappers?|djs?|guitarists?|"
+    r"drummers?|pianists?|performers?|artists?|choirs?|band(?!\s+of)s?|fans?|elders?|locals|"
+    r"guests?|congregation|worshippers?|spectators?|crew|angels?|saints?|jesus|christ|"
+    r"god(?!\s+rays?)s?|goddess(?:es)?|prophets?|pastors?|priests?|nuns?|monks?|nurses?|"
+    r"doctors?|police|officers?|chefs?|runners?|athletes?|shepherds?|herders?|chiefs?|"
+    r"warriors?|ancestors?)\b",
+    re.IGNORECASE,
+)
+# A likeness of someone: "a mural of Bob Marley", "a statue of Nelson Mandela".
+_LIKENESS = re.compile(
+    r"\b(?:murals?|portraits?|statues?|busts?|photos?|photographs?|paintings?|sculptures?|"
+    r"drawings?|carvings?|likeness|figurines?)\s+of\s+(?:a\s+|an\s+|the\s+|young\s+|old\s+)?"
+    r"[A-Z]"
+)
+# "African", "Jamaican", "Japanese", "British": a capital that names a place's people, not a person.
+_DEMONYM = re.compile(r"(?:an|ian|ese|ish|i|ic)$")
+
+# What a picture says to leave out. The image model has no negative prompt and
+# draws what it is told about (clipforge/media/comfy.py), so "with no people,
+# logos or writing", which the app's own prompt asks a chat assistant to write,
+# is taken out rather than passed on.
+_LEFT_OUT = (
+    r"(?:any\s+|no\s+)?(?:people|persons?|humans?|(?<=no\s)one|figures?|faces?|crowds?|"
+    r"characters?|logos?|writing|text|words|letters|lettering|brands?|branding|watermarks?|"
+    r"signatures?)\b"
+)
+_NEGATED = re.compile(
+    r"(?:\s*[,;:]|\s+[-\u2013\u2014])?\s*\b(?:(?:with|and)\s+no|without|no|empty\s+of|"
+    rf"free\s+of|devoid\s+of)\s+{_LEFT_OUT}(?:\s*(?:,\s*(?:or|and|nor)?|or|and|nor)\s*{_LEFT_OUT})*"
+    r"(?:\s+(?:anywhere|in\s+sight|around|visible|at\s+all|"
+    r"in\s+(?:the\s+)?(?:frame|scene|picture|image|shot)))?"
+    r"|\s*\bnobody\b[^.!?;,]*",
+    re.IGNORECASE,
+)
+# Where something was taken out (marked \x00) and the list carried on with
+# things not known ("no people, cars or animals"), or a "no" is still there:
+# what is left would ask for what was meant to be left out.
+_RUN_ON = re.compile(r"\x00\s*(?:,\s*[\w-]+(?:\s+[\w-]+)?)*\s*,?\s*(?:or|nor)\b", re.IGNORECASE)
+_STILL_NEGATED = re.compile(r"\b(?:no|nor|without|none|not)\b", re.IGNORECASE)
+# Something written in the picture, which the model would draw as gibberish.
+_WRITING = re.compile(
+    r"\b(signs?|signboards?|text|words?|letters?|lettering|logos?|titles?|banners?|"
+    r"billboards?|graffiti|captions?|reads|says|written|writing|slogans?|typography|fonts?|"
+    r"brand(s|ed|ing)?|labels?|posters?|headlines?|newspapers?)\b",
+    re.IGNORECASE,
+)
+
+
+def _tidy(text: str) -> str:
+    """A description with what was taken out of it closed up: no empty sentences or stray commas."""
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"([.!?])(?:\s*[.!?])+", r"\1", text)  # "sunset. ." -> "sunset."
+    kept = [part for part in re.split(r"(?<=[.!?;])\s+", text) if re.search(r"\w", part)]
+    text = re.sub(r"\s+([,.;!?])", r"\1", " ".join(kept))
+    text = re.sub(r"[,;:]+\s*([.!?])", r"\1", text)
+    return text.strip(" ,;:")
+
+
+def _names_someone(scene: str, reading: str) -> bool:
+    """Whether a capital inside a sentence names something the model's reading left out.
+
+    The reading was told to leave out people, so a name it dropped ("Bob
+    Marley", "Mandela") is most likely someone's. A name opening a sentence
+    cannot be told from any other first word, and is not caught here.
+    """
+    known = reading.lower()
+    for sentence in re.split(r"(?<=[.!?;])\s+", scene):
+        for word in re.findall(r"[A-Za-z][\w'-]*", sentence)[1:]:
+            if word[0].isupper() and not _DEMONYM.search(word) and word.lower() not in known:
+                return True
+    return False
+
+
+def brief_scene(picture: str, reading: str = "") -> str | None:
+    """A brief's own picture, ready to paint as written, or None to paint the model's reading.
+
+    What the picture says to leave out is taken out. Anyone in it, a likeness
+    of someone, a name the model's ``reading`` left out, or anything written in
+    it leaves the painting to that reading, which was told to keep only places
+    and things.
+    """
+    marked = _NEGATED.sub("\x00", picture)
+    if _RUN_ON.search(marked) or _STILL_NEGATED.search(marked.replace("\x00", " ")):
+        return None
+    scene = _tidy(marked.replace("\x00", ""))
+    if len(scene) < 12 or _PEOPLE.search(scene) or _SOMEONE.search(scene):
+        return None
+    if _WRITING.search(scene) or _LIKENESS.search(scene) or _names_someone(scene, reading):
+        return None
+    return scene
 
 
 def people_free(scene: str) -> str:
@@ -108,10 +223,22 @@ def preview_of(png: bytes) -> str:
 
 
 def _checkpoint_of(context: StageContext, stage: StageName) -> dict[str, Any]:
-    for held in context.job.stages:
+    return _stage_checkpoint(context.job, stage)
+
+
+def _stage_checkpoint(job: Job, stage: StageName) -> dict[str, Any]:
+    for held in job.stages:
         if held.name is stage:
             return dict(held.checkpoint or {})
     return {}
+
+
+def _with_brief_picture(job: Job, song: dict[str, Any]) -> dict[str, Any]:
+    """The song as LYRICS left it, with the brief's own picture in place of the model's reading."""
+    options = job.generate_music_options
+    picture = picture_in(options.brief) if options and options.brief else None
+    scene = brief_scene(picture, song.get("scene") or "") if picture else None
+    return {**song, "scene": scene, "sceneFrom": "brief"} if scene else song
 
 
 class ArtworkStage:
@@ -125,11 +252,15 @@ class ArtworkStage:
         workspace: Workspace,
         client_factory: Callable[[StageContext], OllamaClient] | None = None,
         painter: Callable[..., bytes] = paint,
+        jobs: JobReader | None = None,
+        starter: Callable[..., bool] = ensure_running,
     ) -> None:
         self._tracks = tracks
         self._workspace = workspace
         self._client_factory = client_factory
         self._paint = painter
+        self._jobs = jobs
+        self._start = starter
 
     def run(self, context: StageContext) -> StageOutcome:
         job = context.job
@@ -144,10 +275,13 @@ class ArtworkStage:
         if job.type is JobType.MUSIC_VIDEO and _has_artwork(tracks[0]):
             return StageOutcome(skipped=True, checkpoint={"artwork": "already there"})
 
-        song = _checkpoint_of(context, StageName.LYRICS)
+        song = self._song_of(context, tracks[0])
         scene, style = song.get("scene"), song.get("artStyle")
-        if not scene or not style:
+        scene_from = song.get("sceneFrom") or "song"
+        if not scene:
             scene, style = self._describe(context, tracks[0])
+            scene_from = "written"
+        style = style or "digital painting"
 
         place = people_free(scene)
         if len(place) < 12:
@@ -164,6 +298,14 @@ class ArtworkStage:
         try:
             context.progress("Waiting for the GPU to paint the background")
             with card(context, "comfyui:flux2-klein-4b", ARTWORK_VRAM_MB):
+                # Inside the lease: the card is ours while ComfyUI starts and loads.
+                self._start(
+                    settings.comfyui_url,
+                    settings.comfyui_dir,
+                    log_path=COMFYUI_LOG,
+                    stopping=context.stopping,
+                    note=context.progress,
+                )
                 context.progress("Painting the background")
                 wide = self._paint(
                     settings.comfyui_url,
@@ -182,7 +324,10 @@ class ArtworkStage:
                     seed=seed,
                     stopping=context.stopping,
                 )
-        except PaintError as exc:
+        except (PaintError, SongError) as exc:  # SongError: card() stopped or stayed busy
+            if context.stopping():
+                # Asked to stop: stay PENDING, so the next attempt paints it (scheduler/runner.py).
+                return StageOutcome(incomplete=True)
             # The song stands without a picture; its video is drawn as before.
             log.warning("artwork.not_painted", job_id=job.id, error=str(exc)[:300])
             return StageOutcome(checkpoint={"artwork": None, "reason": str(exc)[:300]})
@@ -210,9 +355,32 @@ class ArtworkStage:
             checkpoint={
                 "artwork": str(wide_path.resolve()),
                 "prompt": prompt,
+                "sceneFrom": scene_from,
                 "tracks": [t.id for t in tracks],
             }
         )
+
+    def _song_of(self, context: StageContext, track: Track) -> dict[str, Any]:
+        """The scene, style and theme the song was written with.
+
+        A GENERATE_MUSIC job has them in its own LYRICS stage. A MUSIC_VIDEO job
+        reads them from the job that made the track, so a song whose picture
+        could not be painted then is painted from its own scene now, and a
+        brief's song from the brief's own picture, not from a new guess.
+        """
+        job = context.job
+        if job.type is not JobType.MUSIC_VIDEO:
+            return _with_brief_picture(job, _checkpoint_of(context, StageName.LYRICS))
+        if self._jobs is None or not track.job_id:
+            return {}
+        try:
+            origin = self._jobs.get(track.job_id)
+        except Exception as exc:  # noqa: BLE001 - the scene is optional; a guess will do
+            log.warning("artwork.no_origin", track=track.id, error=str(exc)[:200])
+            return {}
+        if origin is None:
+            return {}
+        return _with_brief_picture(origin, _stage_checkpoint(origin, StageName.LYRICS))
 
     def _describe(self, context: StageContext, track: Track) -> tuple[str, str]:
         """A scene for a track that came without one: an older song, an instrumental."""

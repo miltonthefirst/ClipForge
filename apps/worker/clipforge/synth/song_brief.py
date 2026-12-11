@@ -41,6 +41,7 @@ __all__ = [
     "decode_reference",
     "find_lyrics",
     "language_code",
+    "picture_in",
     "voice_caption",
 ]
 
@@ -111,6 +112,143 @@ def decode_brief(
         seed=seed,
     )
     return _tidied(spec)
+
+
+# The labels a brief gives its picture under, by how surely they mean the
+# video's background. A bare "Background:" is as often a back-story, a bare
+# "Scene:" a music scene, "Image:" an artist's image and "Thumbnail:" or
+# "Cover:" a design with lettering, so those are left to the model.
+_PICTURE_LABEL = re.compile(
+    r"^(?:(?P<best>(?:music\s+)?video(?:'s)?\s+(?:picture|image|scene|background|backdrop|visuals?)|"
+    r"visuals?|background\s+(?:picture|image|scene|visuals?|art(?:work)?))|"
+    r"(?P<fair>picture|backdrop|artwork|cover\s+(?:art(?:work)?|picture|image)))"
+    r"\s*(?:\([^)]{0,40}\))?\s*(?P<sep>:|[-\u2013\u2014]\s|$)\s*(?P<text>.*)$",
+    re.IGNORECASE,
+)
+# The parts of a picture set out one per line ("Setting: ...", "Lighting: ...").
+# They count as picture only under a label that stands on its own line; after
+# "Video picture: <text>", a "Mood:" or "Background:" line is the brief's next
+# part. "Background vocals:" and the like never are picture.
+_PICTURE_DETAIL = re.compile(
+    r"^(?:(?:in\s+the\s+)?(?:foreground|middle\s*ground|midground|"
+    r"background(?!\s+(?:vocals?|music|singers?|harmon\w*|beats?|tracks?|story|info\w*)))|"
+    r"key\s+elements|elements|setting|objects|details|colou?rs?|colou?r\s+palette|palette|"
+    r"lighting|light|sky|time\s+of\s+day|time|season|weather|atmosphere|mood|location|place|"
+    r"props|composition|textures?)\b[^:\n]{0,20}:",
+    re.IGNORECASE,
+)
+# Any other "Word or four:" line starts another part of the brief.
+_ANY_LABEL = re.compile(
+    r"^[\w'\u2019&-]+(?:\s+[\w'\u2019&-]+){0,3}\s*(?:\([^)]{0,40}\))?\s*:(?:\s|$)"
+)
+_LYRICS_LINE = re.compile(r"^(?:the\s+|full\s+|song\s+|complete\s+)?lyrics\b", re.IGNORECASE)
+_RULE = re.compile(r"^(?:[-*_=]\s*){3,}$")
+_LISTED = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s")
+# What ASSISTANT_PROMPT (apps/web song-form.ts) asks for, when the prompt itself was pasted.
+_TEMPLATE_PICTURE = "one scene for the background of the video"
+PICTURE_LIMIT = 1200
+
+
+def _label_text(line: str) -> str:
+    """A line as a label reads: no markdown, and no leading emoji or list number."""
+    return re.sub(r"^(?:\d{1,2}[.)]\s*|[^\w\s(\[]+\s*)+", "", _plain(line)).strip()
+
+
+def _is_cue(line: str) -> bool:
+    """A direction set apart in the lyrics: *italic*, _italic_, (round) or [square]."""
+    return bool(re.match(r"^(?:\*(?![*\s])|_(?![_\s])|[(\[])", line.strip()))
+
+
+def _ends_picture(line: str, *, details: bool) -> bool:
+    """Whether this line starts another part of the brief rather than describing the picture."""
+    text = _label_text(line)
+    if not text or _marker(line) or _is_cue(line) or _RULE.match(line.strip()):
+        return True
+    if _LYRICS_LINE.match(text) or _LYRICS_HEADING.match(text) or _CHATTER.match(text):
+        return True
+    if details and _PICTURE_DETAIL.match(text):
+        return False
+    return bool(_LABEL.match(text) or _ANY_LABEL.match(text) or _PICTURE_LABEL.match(text))
+
+
+def _lyrics_span(lines: list[str]) -> tuple[int, int]:
+    """Where the lyrics are: from the first marker or bare "Lyrics" heading to the
+    end of the last marker's stanza. A "Lyrics: each section's name ..." line,
+    the app's own prompt, does not start them."""
+    start = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if _marker(line) or _LYRICS_HEADING.match(_label_text(line))
+        ),
+        len(lines),
+    )
+    markers = [i for i, line in enumerate(lines) if i >= start and _marker(line)]
+    if not markers:
+        return start, len(lines)
+    end = markers[-1] + 1
+    while end < len(lines) and _label_text(lines[end]):
+        end += 1
+    return start, end
+
+
+def picture_in(brief: str) -> str | None:
+    """What the brief itself says the video's picture is, word for word, or None.
+
+    The model asked to read it into a scene shortens it, and drops the very
+    things a person asked for: "an old wooden desk beside an open window, a
+    laptop, a calendar" became a dusty road under the first stars (2026-12-10).
+    A picture runs from its label to a blank line or the next part of the
+    brief; one noted among the lyrics is taken only as far as its own line, and
+    only when the brief has no picture outside them.
+    """
+    lines = _brief_lines(brief)
+    lyrics_from, lyrics_to = _lyrics_span(lines)
+    found: list[tuple[bool, int, int, str]] = []
+    for index, raw in enumerate(lines):
+        if _is_cue(raw):
+            continue
+        match = _PICTURE_LABEL.match(_label_text(raw))
+        if not match:
+            continue
+        dressed = bool(re.match(r"^\s*(?:#{1,6}\s|\*\*|__)", raw))
+        if match.group("sep") == "" and not dressed:
+            continue  # a bare word, not a heading: perhaps a sung line
+        inside = lyrics_from <= index < lyrics_to
+        words = [match.group("text").strip()]
+        following = [] if inside else lines[index + 1 :]
+        in_parts = not words[0]  # the label on a line of its own, its text below it
+        if in_parts:
+            while following and not _label_text(following[0]):
+                following = following[1:]
+            if following and not _ends_picture(following[0], details=True):
+                words.append(_label_text(following[0]))
+                following = following[1:]
+        stopped_at = ""
+        for at, line in enumerate(following):
+            if in_parts and not _label_text(line):
+                after = next((x for x in following[at + 1 :] if _label_text(x)), "")
+                if _PICTURE_DETAIL.match(_label_text(after)):
+                    continue  # parts of the picture set apart by blank lines
+            if _ends_picture(line, details=in_parts):
+                stopped_at = line
+                break
+            words.append(_label_text(line))
+        if (
+            in_parts
+            and _LISTED.match(stopped_at)
+            and _ANY_LABEL.match(_label_text(stopped_at))
+            and not _marker(stopped_at)
+        ):
+            continue  # a picture in parts that ran into a part not known: only some of it
+        picture = " ".join(w for w in words if w).strip()
+        if len(picture) < 12 or picture.lower().startswith(_TEMPLATE_PICTURE):
+            continue
+        if len(picture) > PICTURE_LIMIT:
+            cut = picture[:PICTURE_LIMIT]
+            picture = cut[: cut.rfind(". ") + 1] if ". " in cut else cut
+        found.append((inside, 0 if match.group("best") else 1, index, picture))
+    return min(found)[3] if found else None
 
 
 def _tidied(spec: BriefSpec) -> BriefSpec:

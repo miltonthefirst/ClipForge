@@ -142,6 +142,10 @@ class Settings(BaseSettings):
     # its queue is empty, a song asks it to let go, as Sarungano itself does
     # before training; while it is working, the song waits. "" skips this.
     comfyui_url: str = "http://127.0.0.1:8188"
+    # Where ComfyUI is installed (P:\Apps\ComfyUI on the owner's PC), so a
+    # song's picture can start it when it is not running: nothing starts it
+    # when the PC does. "" only asks, and a song without it gets no picture.
+    comfyui_dir: str = ""
 
     # ── Media ────────────────────────────────────────────────────────────────
     ffmpeg_bin: str = "ffmpeg"

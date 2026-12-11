@@ -19,9 +19,13 @@ from __future__ import annotations
 import contextlib
 import copy
 import io
+import os
+import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -29,11 +33,12 @@ from clipforge.observability import get_logger
 
 log = get_logger(__name__)
 
-__all__ = ["IMAGE_MODEL", "PaintError", "paint", "sized"]
+__all__ = ["IMAGE_MODEL", "PaintError", "ensure_running", "is_up", "paint", "sized"]
 
 IMAGE_MODEL = "FLUX.2 klein 4B (fp8) in ComfyUI, Apache 2.0"
 # FLUX.2 draws in steps of 16 pixels.
 _STEP = 16
+LOG_LIMIT_BYTES = 10 * 1024 * 1024
 
 KLEIN_TXT2IMG: dict[str, Any] = {
     "1": {
@@ -165,6 +170,81 @@ def paint(
     finally:
         if client is None:
             http.close()
+
+
+def is_up(url: str, *, client: httpx.Client | None = None) -> bool:
+    """True when ComfyUI answers at ``url``."""
+    try:
+        if client is not None:
+            client.get(url.rstrip("/") + "/system_stats").raise_for_status()
+        else:
+            httpx.get(url.rstrip("/") + "/system_stats", timeout=5).raise_for_status()
+    except httpx.HTTPError:
+        return False
+    return True
+
+
+def ensure_running(
+    url: str,
+    install_dir: str,
+    *,
+    log_path: Path,
+    timeout_s: float = 180.0,
+    stopping: Callable[[], bool] = lambda: False,
+    note: Callable[[str], None] = lambda _message: None,
+    up: Callable[[str], bool] = is_up,
+    start: Callable[..., Any] = subprocess.Popen,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Start ComfyUI from ``install_dir`` when it is not answering; True if it had to.
+
+    Nothing starts ComfyUI when the PC does: Sarungano starts it when it needs
+    it, the same way, detached so it outlives the caller. On 2026-12-10, after
+    a reboot, four songs and their videos were made without their pictures
+    because ComfyUI was not running. With no ``install_dir`` this only asks.
+    """
+    if not url or up(url):
+        return False
+    folder = Path(install_dir) if install_dir else None
+    if folder is None or not (folder / "main.py").is_file():
+        raise PaintError(
+            f"ComfyUI is not answering at {url}, and there is no install to start it from "
+            f"(comfyui_dir is {install_dir or 'not set'})"
+        )
+    if stopping():
+        raise PaintError("stopped before ComfyUI was started")
+    python = folder / "venv" / "Scripts" / "python.exe"
+    port = urlparse(url).port or 8188
+    note("Starting the image model")
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):  # still held by a ComfyUI we started: keep appending
+            if log_path.is_file() and log_path.stat().st_size > LOG_LIMIT_BYTES:
+                # ComfyUI keeps its own log in its user folder; this one is for a start that fails.
+                log_path.replace(log_path.with_suffix(".prev.log"))
+        with log_path.open("ab", buffering=0) as stream:
+            stream.write(f"\n--- ComfyUI started by ClipForge at {time.ctime()} ---\n".encode())
+            start(
+                [str(python) if python.is_file() else "python", "main.py", "--port", str(port)],
+                cwd=str(folder),
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=stream,
+                close_fds=True,
+                # Detached and in its own group: it keeps its model loaded for the next job.
+                creationflags=(0x00000008 | 0x00000200) if os.name == "nt" else 0,
+            )
+    except OSError as exc:
+        raise PaintError(f"ComfyUI could not be started from {folder}: {exc}") from exc
+    log.info("comfyui.started", url=url, folder=str(folder))
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if up(url):
+            return True
+        if stopping():
+            raise PaintError("stopped while ComfyUI was starting")
+        sleep(2.0)
+    raise PaintError(f"ComfyUI was started but did not answer within {timeout_s:.0f} s")
 
 
 def _cancel(http: httpx.Client, base: str, prompt_id: str) -> None:
