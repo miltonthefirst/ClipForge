@@ -309,7 +309,8 @@ def test_a_song_video_is_titled_by_the_song_and_carries_its_lyrics(tmp_path: Pat
     title, text, tags = describe(song, FULL)
     assert title.startswith("Candle Light |")
     assert "Lyrics:\nWe lost the lights\nCandle light" in text and "[Verse]" not in text
-    assert "FLUX.2 klein" in text and "song" in tags and "instrumental" not in tags
+    assert "FLUX" not in text and "Apache" not in text
+    assert "song" in tags and "instrumental" not in tags
     assert background_for(song, SHORT) == tall
 
     long_song = track(lyrics="[Verse]\n" + "\n".join(["a long line of lyrics here"] * 120))

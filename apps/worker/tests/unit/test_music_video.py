@@ -87,7 +87,9 @@ def test_titles_read_like_a_channel_and_a_short_says_so() -> None:
     short_title, short_text, _ = describe(track(), SHORT)
     assert full_title == "Uplifting cinematic build · strings and piano | Cinematic music"
     assert short_title.endswith("#Shorts") and "#Shorts" in short_text
-    assert "AI-generated" in full_text
+    # Nothing on how or where it was made: no model, no licence, no "own PC".
+    for text in (full_text, short_text):
+        assert "ACE-Step" not in text and "PC" not in text and "MIT" not in text
     assert "cinematic" in tags and all(len(t) <= 40 for t in tags)
 
 

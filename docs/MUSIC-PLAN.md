@@ -275,8 +275,11 @@ length as well because sometimes I might need long videos songs".
 - **The video** drifts the picture slowly (a crop with a moving origin,
   about 3x real time at 1080p), with the wave a quieter, half-height band low
   in the frame and the song's title as the big text. A song's YouTube
-  description now carries its lyrics (up to the clip's 2,000 characters) and
-  credits the picture.
+  description now carries its lyrics (up to the clip's 2,000 characters).
+  **Since 2026-12-12 no credits:** the owner dropped the "Made on our own PC
+  with ACE-Step 1.5 ... (MIT)" line, the FLUX.2 klein picture credit and the
+  model name in the drawn footer ("ClipForge Music · AI-generated"): nothing
+  says how or where a video was made. Disclosure is unchanged (§5).
 - **Length.** `maxSeconds` (1 to 10 minutes since 2026-11-21, default 4) replaces the fixed
   length. The writer aims for it (longer targets get `extended` and `epic`
   shapes with a third and fourth verse and instrumental breaks), and the song

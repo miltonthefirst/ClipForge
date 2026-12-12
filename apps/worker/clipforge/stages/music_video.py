@@ -52,7 +52,7 @@ log = get_logger(__name__)
 
 __all__ = ["MusicVideoError", "VisualizeStage", "describe", "headline"]
 
-FOOTER = "ClipForge Music · AI-generated (ACE-Step)"
+FOOTER = "ClipForge Music · AI-generated"
 DESCRIPTION_LIMIT = 2000
 PROFILE = {"full": "music-16x9", "short": "music-short-9x16"}
 
@@ -93,14 +93,10 @@ def describe(track: Track, shape: Shape) -> tuple[str, str, list[str]]:
     series = series_of(track)
     head = headline(track)
     title = f"{head} #Shorts" if shape is SHORT else f"{head} | {series} music"
-    lines = [
-        track.prompt[:1].upper() + track.prompt[1:] + ".",
-        "",
-        "Made on our own PC with ACE-Step 1.5, an open music model (MIT). "
-        "No samples and no one else's song: AI-generated music.",
-    ]
-    if track.artwork:
-        lines.append("Background picture: AI-generated with FLUX.2 klein (Apache 2.0).")
+    # No line on how or where it was made (the models, their licences, "our own PC"):
+    # the owner dropped that on 2026-12-12. The AI disclosure is the upload's
+    # containsSyntheticMedia flag, which publishing sets for any clip with a trackId.
+    lines = [track.prompt[:1].upper() + track.prompt[1:] + "."]
     if track.lyrics and shape is not SHORT:
         sung = [line for line in track.lyrics.splitlines() if not line.strip().startswith("[")]
         lines += ["", "Lyrics:", *[line.strip() for line in sung]]
